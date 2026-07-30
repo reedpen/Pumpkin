@@ -6,6 +6,11 @@ use pumpkin_data::{
     particle::Particle,
     sound::{Sound, SoundCategory},
 };
+use pumpkin_protocol::{
+    bedrock::server::animate::{AnimateAction, SAnimate},
+    codec::var_ulong::VarULong,
+    java::client::play::{Animation, CEntityAnimation},
+};
 use pumpkin_util::math::vector3::Vector3;
 
 use crate::{
@@ -88,6 +93,30 @@ pub fn handle_knockback(attacker: &Entity, victim: &dyn EntityBase, strength: f6
     attacker.velocity.store(velocity.multiply(0.6, 1.0, 0.6));
 }
 
+pub const fn attack_animation(attack_type: AttackType) -> Option<(Animation, AnimateAction)> {
+    match attack_type {
+        AttackType::Critical => Some((Animation::CriticalEffect, AnimateAction::CriticalHit)),
+        _ => None,
+    }
+}
+
+pub async fn broadcast_attack_animation(victim: &Entity, world: &World, attack_type: AttackType) {
+    let Some((java_animation, bedrock_animation)) = attack_animation(attack_type) else {
+        return;
+    };
+
+    let java_packet = CEntityAnimation::new(victim.entity_id.into(), java_animation);
+    let bedrock_packet = SAnimate {
+        action: bedrock_animation,
+        runtime_entity_id: VarULong(victim.entity_id as u64),
+        data: 0.0,
+        swing_source: None,
+    };
+    world
+        .broadcast_editioned(&java_packet, &bedrock_packet)
+        .await;
+}
+
 pub fn spawn_sweep_particle(attacker_entity: &Entity, world: &World, pos: &Vector3<f64>) {
     let yaw = attacker_entity.yaw.load();
     let d = -f64::from((yaw.to_radians()).sin());
@@ -134,7 +163,29 @@ pub async fn player_attack_sound(pos: &Vector3<f64>, world: &World, attack_type:
 
 #[cfg(test)]
 mod tests {
-    use super::knockback_after_resistance;
+    use super::{AttackType, attack_animation, knockback_after_resistance};
+
+    #[test]
+    fn critical_attacks_emit_target_animation() {
+        let (java, bedrock) =
+            attack_animation(AttackType::Critical).expect("critical hit animation is missing");
+
+        assert_eq!(java as u8, 4);
+        assert_eq!(bedrock as u8, 4);
+    }
+
+    #[test]
+    fn non_critical_attacks_do_not_emit_critical_animation() {
+        for attack_type in [
+            AttackType::Knockback,
+            AttackType::Sweeping,
+            AttackType::Strong,
+            AttackType::Weak,
+            AttackType::MaceSmash,
+        ] {
+            assert!(attack_animation(attack_type).is_none());
+        }
+    }
 
     #[test]
     fn zero_resistance_keeps_full_strength() {

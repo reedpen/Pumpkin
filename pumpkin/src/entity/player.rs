@@ -1093,6 +1093,7 @@ impl Player {
         }
 
         player_attack_sound(&pos, &world, attack_type).await;
+        combat::broadcast_attack_animation(victim_entity, &world, attack_type).await;
 
         self.living_entity.last_attacking_id.store(
             victim_entity.entity_id,
