@@ -29,6 +29,9 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
 use uuid::Uuid;
 
+use self::aquatic::WaterBreathingAir;
+
+mod aquatic;
 pub mod bat;
 pub mod blaze;
 pub mod breeze;
@@ -77,6 +80,7 @@ pub struct MobEntity {
     pub love_ticks: AtomicI32,
     pub breeding_cooldown: AtomicI32,
     pub breeder: AtomicCell<Option<Uuid>>,
+    water_breathing_air: WaterBreathingAir,
     mob_flags: AtomicU8,
     last_sent_yaw: AtomicU8,
     last_sent_pitch: AtomicU8,
@@ -114,6 +118,7 @@ impl MobEntity {
             love_ticks: AtomicI32::new(0),
             breeding_cooldown: AtomicI32::new(0),
             breeder: AtomicCell::new(None),
+            water_breathing_air: WaterBreathingAir::default(),
             mob_flags: AtomicU8::new(0),
             last_sent_yaw: AtomicU8::new(0),
             last_sent_pitch: AtomicU8::new(0),
@@ -670,6 +675,7 @@ impl<T: Mob + Send + 'static> EntityBase for T {
             };
 
             mob_entity.living_entity.tick(caller, server).await;
+            mob_entity.water_breathing_air.tick(caller).await;
             self.post_tick().await;
 
             // --- Packet logic remains the same ---
