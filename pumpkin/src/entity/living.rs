@@ -1705,9 +1705,11 @@ impl LivingEntity {
                 && let Some(player) = entity.get_player()
             {
                 // Add hunger and saturation
-                let hunger = amplifier + 1;
+                let hunger = u16::from(amplifier) + 1;
                 player.hunger_manager.add_hunger(hunger);
-                player.hunger_manager.add_saturation(hunger as f32 * 2.0);
+                player
+                    .hunger_manager
+                    .add_saturation(f32::from(hunger) * 2.0);
             }
         }
     }

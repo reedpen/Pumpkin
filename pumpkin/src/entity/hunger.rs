@@ -138,9 +138,10 @@ impl HungerManager {
     }
 
     /// Add hunger manually
-    pub fn add_hunger(&self, hunger: u8) {
+    pub fn add_hunger(&self, hunger: u16) {
         let current = self.level.load();
-        self.level.store((current + hunger).min(MAX_FOOD));
+        let new_level = (u16::from(current) + hunger).min(u16::from(MAX_FOOD));
+        self.level.store(new_level as u8);
     }
 
     /// Add saturation manually
@@ -200,3 +201,26 @@ impl NBTStorage for HungerManager {
 }
 
 impl NBTStorageInit for HungerManager {}
+
+#[cfg(test)]
+mod tests {
+    use super::{HungerManager, MAX_FOOD};
+
+    #[test]
+    fn adding_large_hunger_amount_does_not_overflow() {
+        let hunger = HungerManager::default();
+
+        hunger.add_hunger(236);
+
+        assert_eq!(hunger.level.load(), MAX_FOOD);
+    }
+
+    #[test]
+    fn maximum_effect_level_does_not_overflow() {
+        let hunger = HungerManager::default();
+
+        hunger.add_hunger(u16::from(u8::MAX) + 1);
+
+        assert_eq!(hunger.level.load(), MAX_FOOD);
+    }
+}
