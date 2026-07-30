@@ -62,7 +62,9 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
 
         if inner.queued_ticks.insert((tick.position, tick.value)) {
             let offset = self.offset.load(Ordering::SeqCst);
-            let index = (offset + tick.delay as usize) % MAX_TICK_DELAY;
+            // `offset` is the bucket processed by the next `step_tick` call.
+            // Delays zero and one are therefore both due on that next step.
+            let index = (offset + tick.delay.saturating_sub(1) as usize) % MAX_TICK_DELAY;
 
             inner.tick_queue[index].push(OrderedTick {
                 priority: tick.priority,
@@ -105,7 +107,8 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
         for i in 0..MAX_TICK_DELAY {
             let index = (offset + i) % MAX_TICK_DELAY;
             res.extend(inner.tick_queue[index].iter().map(|x| ScheduledTick {
-                delay: i as u8,
+                // A tick in the current bucket is due on the next step.
+                delay: (i + 1).min(u8::MAX as usize) as u8,
                 priority: x.priority,
                 position: x.position,
                 value: x.value,
@@ -150,5 +153,69 @@ impl<T> Default for ChunkTickScheduler<T> {
             inner: Mutex::new(None),
             offset: AtomicUsize::new(0),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pumpkin_util::math::position::BlockPos;
+
+    use super::ChunkTickScheduler;
+    use crate::tick::{ScheduledTick, TickPriority};
+
+    #[test]
+    fn scheduled_tick_runs_after_requested_delay() {
+        static VALUE: u8 = 42;
+
+        let scheduler = ChunkTickScheduler::default();
+        scheduler.schedule_tick(
+            &ScheduledTick {
+                delay: 5,
+                priority: TickPriority::Normal,
+                position: BlockPos::new(1, 2, 3),
+                value: &VALUE,
+            },
+            0,
+        );
+
+        assert_eq!(scheduler.to_vec()[0].delay, 5);
+
+        for elapsed_ticks in 1..5 {
+            assert!(
+                scheduler.step_tick().is_empty(),
+                "tick ran after only {elapsed_ticks} elapsed ticks"
+            );
+        }
+
+        let due_ticks = scheduler.step_tick();
+        assert_eq!(due_ticks.len(), 1);
+        assert_eq!(*due_ticks[0].value, VALUE);
+    }
+
+    #[test]
+    fn zero_and_one_tick_delays_run_on_next_step() {
+        static ZERO_DELAY: u8 = 0;
+        static ONE_TICK_DELAY: u8 = 1;
+
+        let scheduler = ChunkTickScheduler::default();
+        for (position, delay, value) in [
+            (BlockPos::new(0, 0, 0), 0, &ZERO_DELAY),
+            (BlockPos::new(1, 0, 0), 1, &ONE_TICK_DELAY),
+        ] {
+            scheduler.schedule_tick(
+                &ScheduledTick {
+                    delay,
+                    priority: TickPriority::Normal,
+                    position,
+                    value,
+                },
+                u64::from(delay),
+            );
+        }
+
+        let due_ticks = scheduler.step_tick();
+        assert_eq!(due_ticks.len(), 2);
+        assert_eq!(*due_ticks[0].value, ZERO_DELAY);
+        assert_eq!(*due_ticks[1].value, ONE_TICK_DELAY);
     }
 }
