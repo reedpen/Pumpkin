@@ -1,9 +1,11 @@
 use decorator::TreeDecorator;
 use foliage::FoliagePlacer;
-use pumpkin_data::BlockState;
-use pumpkin_data::{BlockId, tag};
+use pumpkin_data::block_properties::{BlockProperties, OakLeavesLikeProperties};
+use pumpkin_data::{BlockDirection, BlockId, BlockState, tag};
 use pumpkin_util::{math::position::BlockPos, random::RandomGenerator};
 use root::RootPlacer;
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::VecDeque;
 
 use trunk::TrunkPlacer;
 
@@ -34,6 +36,68 @@ pub struct TreeNode {
     giant_trunk: bool,
 }
 
+fn leaf_distance_layers(
+    log_positions: &[BlockPos],
+    foliage_positions: &[BlockPos],
+) -> FxHashMap<BlockPos, u8> {
+    const MAX_DISTANCE: u8 = 7;
+
+    let foliage = foliage_positions.iter().copied().collect::<FxHashSet<_>>();
+    let mut distances = foliage_positions
+        .iter()
+        .copied()
+        .map(|position| (position, MAX_DISTANCE))
+        .collect::<FxHashMap<_, _>>();
+    let mut queue = VecDeque::new();
+
+    for log_position in log_positions {
+        for direction in BlockDirection::all() {
+            let position = log_position.offset(direction.to_offset());
+            if foliage.contains(&position) && distances[&position] > 1 {
+                distances.insert(position, 1);
+                queue.push_back((position, 1));
+            }
+        }
+    }
+
+    while let Some((position, distance)) = queue.pop_front() {
+        if distance >= MAX_DISTANCE - 1 {
+            continue;
+        }
+
+        let next_distance = distance + 1;
+        for direction in BlockDirection::all() {
+            let neighbor = position.offset(direction.to_offset());
+            if foliage.contains(&neighbor) && distances[&neighbor] > next_distance {
+                distances.insert(neighbor, next_distance);
+                queue.push_back((neighbor, next_distance));
+            }
+        }
+    }
+
+    distances
+}
+
+fn update_leaf_distances<T: GenerationCache>(
+    chunk: &mut T,
+    log_positions: &[BlockPos],
+    foliage_positions: &[BlockPos],
+) {
+    for (position, distance) in leaf_distance_layers(log_positions, foliage_positions) {
+        let state_id = GenerationCache::get_block_state(chunk, &position.0);
+        let block = state_id.to_block();
+        if !block.id.has_tag(tag::Block::MINECRAFT_LEAVES) {
+            continue;
+        }
+
+        let mut properties = OakLeavesLikeProperties::from_state_id(state_id, block);
+        if properties.distance != distance {
+            properties.distance = distance;
+            chunk.set_block_state(&position.0, properties.to_state_id(block).to_state());
+        }
+    }
+}
+
 impl TreeFeature {
     #[expect(clippy::too_many_arguments)]
     pub fn generate<T: GenerationCache>(
@@ -55,6 +119,8 @@ impl TreeFeature {
             random,
             pos,
         );
+
+        update_leaf_distances(chunk, &log_positions, &foliage_positions);
 
         for decorator in &self.decorators {
             decorator.generate(
@@ -167,5 +233,37 @@ impl TreeFeature {
             }
         }
         height
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pumpkin_util::math::position::BlockPos;
+
+    use super::leaf_distance_layers;
+
+    #[test]
+    fn leaf_distances_propagate_from_logs_and_stop_at_seven() {
+        let log = BlockPos::new(0, 0, 0);
+        let leaves = (1..=8).map(|x| BlockPos::new(x, 0, 0)).collect::<Vec<_>>();
+
+        let distances = leaf_distance_layers(&[log], &leaves);
+
+        for (index, position) in leaves.iter().enumerate() {
+            assert_eq!(
+                distances.get(position),
+                Some(&u8::try_from(index + 1).unwrap().min(7))
+            );
+        }
+    }
+
+    #[test]
+    fn diagonal_leaves_do_not_count_as_neighbors() {
+        let log = BlockPos::new(0, 0, 0);
+        let diagonal_leaf = BlockPos::new(1, 1, 0);
+
+        let distances = leaf_distance_layers(&[log], &[diagonal_leaf]);
+
+        assert_eq!(distances.get(&diagonal_leaf), Some(&7));
     }
 }
